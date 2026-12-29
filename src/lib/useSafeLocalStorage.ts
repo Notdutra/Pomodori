@@ -1,6 +1,10 @@
 import { useState, useEffect } from 'react';
 
-export function useSafeLocalStorage<T>(key: string, defaultValue: T) {
+export function useSafeLocalStorage<T>(
+  key: string,
+  defaultValue: T,
+  parse?: (value: unknown) => T
+) {
   const [value, setValue] = useState<T>(defaultValue);
   const [error, setError] = useState<string | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
@@ -9,16 +13,17 @@ export function useSafeLocalStorage<T>(key: string, defaultValue: T) {
     try {
       const item = localStorage.getItem(key);
       if (item) {
-        setValue(JSON.parse(item));
+        const parsed = JSON.parse(item);
+        setValue(parse ? parse(parsed) : parsed);
       }
       // Whether we found saved data or not, we're done loading
     } catch (error) {
       setError(` ${error} - Failed to load ${key}`);
-      localStorage.removeItem(key);
+      // Keep defaults if storage is inaccessible or the saved value is invalid.
     } finally {
       setIsLoaded(true);
     }
-  }, [key]);
+  }, [key, parse]);
 
   const setSafeValue = (newValue: T) => {
     try {

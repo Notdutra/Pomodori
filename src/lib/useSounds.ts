@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   soundManager,
   playSound as playSoundUtil,
-  type SoundType,
+  type PlayableSound,
 } from './sounds';
 
 export function useSounds() {
@@ -14,7 +14,7 @@ export function useSounds() {
     soundManager.setSoundEnabled(isSoundEnabled);
   }, [isSoundEnabled]);
 
-  const playSound = useCallback((soundType: SoundType) => {
+  const playSound = useCallback((soundType: PlayableSound) => {
     playSoundUtil(soundType);
   }, []);
 
@@ -37,6 +37,5 @@ export function useSounds() {
 
 // Hook for individual components that just need to play sounds
 export function usePlaySound() {
-  const { playSound } = useSounds();
-  return playSound;
+  return playSoundUtil;
 }

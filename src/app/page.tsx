@@ -1,5 +1,17 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  applySettings,
+  durationMs,
+  initialTimer,
+  loadSettings,
+  resetTimer,
+  tick,
+  toggle,
+  type TimerMode,
+} from '@/lib/timer';
+import { soundManager } from '@/lib/sounds';
+import type { Settings as PomodoroSettings } from '@/components/types';
 import { Play, Pause, RotateCcw, Settings } from 'lucide-react';
 import { TimerDisplay } from '@/components/TimerDisplay';
 import { ModeSelector } from '@/components/ModeSelector';
@@ -10,18 +22,7 @@ import { usePlaySound } from '@/lib/useSounds';
 import { useSafeLocalStorage } from '@/lib/useSafeLocalStorage';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 
-export type TimerMode = 'focus' | 'break' | 'rest';
-
-interface PomodoroSettings {
-  focusDuration: number;
-  breakDuration: number;
-  restDuration: number;
-  restInterval: number;
-  soundEnabled: boolean;
-  alarmSound: string;
-  autoStartBreaks: boolean;
-  autoStartPomodori: boolean;
-}
+export type { TimerMode } from '@/lib/timer';
 
 // ===== DEFAULT SETTINGS (used if nothing in localStorage) =====
 const defaultSettings: PomodoroSettings = {
@@ -35,6 +36,8 @@ const defaultSettings: PomodoroSettings = {
   autoStartPomodori: false, // default not to auto start pomodori
 };
 
+const parseSettings = (value: unknown) => loadSettings(value, defaultSettings);
+
 // ===== PURE HELPER: Figure out animation direction for background transitions =====
 const getTransitionDirectionHelper = (from: TimerMode, to: TimerMode) => {
   const order = ['focus', 'break', 'rest'];
@@ -47,376 +50,104 @@ const getTransitionDirectionHelper = (from: TimerMode, to: TimerMode) => {
 export default function Timer() {
   // ===== ALL HOOKS FIRST - NO EXCEPTIONS =====
   const [settings, setSettings, settingsError, settingsLoaded] =
-    useSafeLocalStorage('pomodori-settings', defaultSettings);
+    useSafeLocalStorage('pomodori-settings', defaultSettings, parseSettings);
+  useEffect(() => {
+    if (settingsError) console.error('Settings error:', settingsError);
+  }, [settingsError]);
+  if (!settingsLoaded) return null;
+  return <TimerPanel settings={settings} setSettings={setSettings} />;
+}
+
+function TimerPanel({
+  settings,
+  setSettings,
+}: {
+  settings: PomodoroSettings;
+  setSettings: (settings: PomodoroSettings) => void;
+}) {
   const [isSettingsButtonHovered, setIsSettingsButtonHovered] = useState(false);
-  const [msLeft, setMsLeft] = useState(defaultSettings.focusDuration * 1000);
-  const [pausedTimeLeft, setPausedTimeLeft] = useState<number | null>(null);
-  const [completedSessions, setCompletedSessions] = useState(0);
-  const [prevMode, setPrevMode] = useState<TimerMode>('focus');
   const [showSettings, setShowSettings] = useState(false);
-  const targetEndTimeRef = useRef<number | null>(null);
-  const [mode, setMode] = useState<TimerMode>('focus');
-  const [hasStarted, setHasStarted] = useState(false);
-  const [isRunning, setIsRunning] = useState(false);
-  const startTimeRef = useRef<number | null>(null);
-  const durationRef = useRef<number | null>(null);
-  const endTimeRef = useRef<number | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const hasStartedRef = useRef(hasStarted);
-  const isRunningRef = useRef(isRunning);
-  const [, forceRerender] = useState(0);
-  const msLeftRef = useRef(msLeft);
+  const [timer, setTimer] = useState(() => initialTimer(settings));
+  const {
+    mode,
+    previousMode,
+    remaining: msLeft,
+    deadline,
+    sessions: completedSessions,
+  } = timer;
+  const isRunning = deadline !== null;
+  const duration = durationMs(mode, settings);
+  const hasStarted = isRunning || msLeft < duration;
   const playSound = usePlaySound();
-  const modeRef = useRef(mode);
+  const lastAlarm = useRef(0);
 
-  // Remove unused state
-  // const [safariBlurFix, setSafariBlurFix] = useState(0);
+  useEffect(() => {
+    soundManager.setSoundEnabled(settings.soundEnabled);
+  }, [settings.soundEnabled]);
 
-  // Title update function
-  const updateTitle = useCallback(
-    (
-      currentMode: TimerMode,
-      currentIsRunning: boolean,
-      currentHasStarted: boolean,
-      currentMsLeft: number
-    ) => {
-      function formatTime(ms: number) {
-        const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
-        const m = Math.floor(totalSeconds / 60)
-          .toString()
-          .padStart(2, '0');
-        const s = (totalSeconds % 60).toString().padStart(2, '0');
-        return `${m}:${s}`;
+  useEffect(() => {
+    if (timer.completions === lastAlarm.current) return;
+    lastAlarm.current = timer.completions;
+    if (settings.soundEnabled) playSound(settings.alarmSound);
+  }, [
+    timer.completions,
+    settings.soundEnabled,
+    settings.alarmSound,
+    playSound,
+  ]);
+
+  // One deadline drives both visible and hidden tabs. A throttled callback
+  // recomputes elapsed time instead of counting missed intervals.
+  useEffect(() => {
+    if (deadline === null) return;
+    let timeout: number;
+    const update = () => {
+      window.clearTimeout(timeout);
+      const now = Date.now();
+      setTimer(current =>
+        current.deadline === deadline ? tick(current, settings, now) : current
+      );
+      if (deadline > now) {
+        timeout = window.setTimeout(
+          update,
+          Math.min(deadline - now, document.hidden ? 1000 : 100)
+        );
       }
-
-      const modeLabel = {
-        focus: 'Focus',
-        break: 'Break',
-        rest: 'Rest',
-      }[currentMode];
-
-      let msLeftForTitle = currentMsLeft;
-      if (currentIsRunning && endTimeRef.current) {
-        msLeftForTitle = Math.max(0, endTimeRef.current - Date.now());
-      }
-
-      if (currentIsRunning) {
-        document.title = `${modeLabel} - ${formatTime(msLeftForTitle)}`;
-      } else if (currentHasStarted) {
-        document.title = `${modeLabel} - Paused`;
-      } else {
-        document.title = `Pomodori - ${modeLabel}`;
-      }
-    },
-    []
-  );
-
-  // Helper to get current mode's duration
-  const getDurationMs = useCallback(() => {
-    switch (mode) {
-      case 'focus':
-        return settings.focusDuration * 1000;
-      case 'break':
-        return settings.breakDuration * 1000;
-      case 'rest':
-        return settings.restDuration * 1000;
-      default:
-        return settings.focusDuration * 1000;
-    }
-  }, [mode, settings]);
-
-  // Helper functions for mode changes
-  const autoStartModeHelper = useCallback(
-    (newMode: TimerMode) => {
-      setMode(newMode);
-      setHasStarted(true);
-      setIsRunning(true);
-
-      const newMs = getDurationByMode(newMode);
-      setPausedTimeLeft(null);
-      setMsLeft(newMs);
-
-      // Update refs immediately
-      modeRef.current = newMode;
-      isRunningRef.current = true;
-      hasStartedRef.current = true;
-      msLeftRef.current = newMs;
-
-      targetEndTimeRef.current = Date.now() + newMs;
-      startTimeRef.current = Date.now();
-      durationRef.current = newMs;
-      endTimeRef.current = Date.now() + newMs;
-
-      // Immediately update title for auto-start
-      updateTitle(newMode, true, true, newMs);
-    },
-    [settings, updateTitle]
-  );
-
-  const handleModeChangeHelper = useCallback(
-    (newMode: TimerMode) => {
-      setPrevMode(mode);
-      setMode(newMode);
-      setIsRunning(false);
-      setHasStarted(false);
-
-      // Update refs immediately
-      modeRef.current = newMode;
-      isRunningRef.current = false;
-      hasStartedRef.current = false;
-
-      const newMs = getNewModeDuration(newMode);
-      setPausedTimeLeft(newMs);
-      setMsLeft(newMs);
-      msLeftRef.current = newMs;
-
-      targetEndTimeRef.current = null;
-
-      // Immediately update title for mode change without auto-start
-      updateTitle(newMode, false, false, newMs);
-    },
-    [mode, settings, updateTitle]
-  );
+    };
+    update();
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.clearTimeout(timeout);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [deadline, settings]);
 
   const handleModeChange = useCallback(
-    (newMode: TimerMode) => {
-      if (mode === newMode) return;
-      handleModeChangeHelper(newMode);
+    (next: TimerMode) => {
+      setTimer(current =>
+        current.mode === next || current.deadline !== null
+          ? current
+          : resetTimer(current, settings, next)
+      );
     },
-    [mode, handleModeChangeHelper]
+    [settings]
   );
 
-  const handleTimerComplete = useCallback(() => {
-    playSound(settings.alarmSound as any);
-    setCompletedSessions(prev => {
-      const nextCompleted = prev + (mode === 'focus' ? 1 : 0);
-      let nextMode: TimerMode = mode;
-
-      if (mode === 'focus') {
-        nextMode =
-          nextCompleted % settings.restInterval === 0 ? 'rest' : 'break';
-
-        if (settings.autoStartBreaks) {
-          setTimeout(() => autoStartModeHelper(nextMode), 0);
-        } else {
-          setTimeout(() => handleModeChangeHelper(nextMode), 0);
-        }
-      } else if (mode === 'break' || mode === 'rest') {
-        nextMode = 'focus';
-
-        if (settings.autoStartPomodori) {
-          setTimeout(() => autoStartModeHelper(nextMode), 0);
-        } else {
-          setTimeout(() => handleModeChangeHelper(nextMode), 0);
-        }
-      }
-
-      return nextCompleted;
-    });
-  }, [mode, settings, playSound, autoStartModeHelper, handleModeChangeHelper]);
-
   const toggleTimer = useCallback(() => {
-    const durationMs = getDurationMs();
-    if (!isRunning) {
-      setHasStarted(true);
-      let baseMsLeft = pausedTimeLeft !== null ? pausedTimeLeft : msLeft;
-      if (baseMsLeft > durationMs) baseMsLeft = durationMs;
-      startTimeRef.current = Date.now();
-      durationRef.current = baseMsLeft;
-      endTimeRef.current = Date.now() + baseMsLeft;
-      setIsRunning(true);
-      setPausedTimeLeft(null);
-      setMsLeft(baseMsLeft);
-      playSound('start');
-    } else {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      let msNow = 0;
-      if (startTimeRef.current != null && durationRef.current != null) {
-        msNow = Math.max(
-          0,
-          durationRef.current - (Date.now() - startTimeRef.current)
-        );
-      } else {
-        msNow = msLeft;
-      }
-      setPausedTimeLeft(msNow);
-      setMsLeft(msNow);
-      setIsRunning(false);
-      playSound('pause');
-      startTimeRef.current = null;
-      durationRef.current = null;
-      endTimeRef.current = null;
-    }
-  }, [isRunning, pausedTimeLeft, msLeft, playSound, getDurationMs]);
+    const now = Date.now();
+    setTimer(current => toggle(current, settings, now));
+    playSound(isRunning ? 'pause' : 'start');
+  }, [isRunning, settings, playSound]);
 
-  const resetTimer = useCallback(() => {
-    setIsRunning(false);
-    setHasStarted(false);
+  const handleReset = () => {
+    setTimer(current => resetTimer(current, settings));
     playSound('reset');
-    const newMs = getDurationMs();
-    setPausedTimeLeft(newMs);
-    setMsLeft(newMs);
-    startTimeRef.current = null;
-    durationRef.current = null;
-  }, [playSound, getDurationMs]);
-
-  // Sync refs with state
-  useEffect(() => {
-    isRunningRef.current = isRunning;
-  }, [isRunning]);
-
-  useEffect(() => {
-    modeRef.current = mode;
-  }, [mode]);
-
-  useEffect(() => {
-    hasStartedRef.current = hasStarted;
-  }, [hasStarted]);
-
-  useEffect(() => {
-    msLeftRef.current = msLeft;
-  }, [msLeft]);
-
-  useEffect(() => {
-    if (settingsError) {
-      console.error('Settings error:', settingsError);
-    }
-  }, [settingsError]);
-
-  // Initialize/Sync msLeft and pausedTimeLeft after settings are loaded
-  useEffect(() => {
-    if (settingsLoaded) {
-      const newMs = getDurationMs();
-      setMsLeft(newMs);
-      setPausedTimeLeft(newMs);
-    }
-  }, [settingsLoaded, mode, settings, getDurationMs]);
-
-  // Animation loop using requestAnimationFrame
-  useEffect(() => {
-    if (!isRunningRef.current) return;
-    let stopped = false;
-    function frame() {
-      if (stopped) return;
-      let ms = 0;
-      if (startTimeRef.current != null && durationRef.current != null) {
-        ms = Math.max(
-          0,
-          durationRef.current - (Date.now() - startTimeRef.current)
-        );
-      } else {
-        ms = 0;
-      }
-      msLeftRef.current = ms;
-      setMsLeft(ms);
-      forceRerender(v => v + 1);
-      if (ms > 0 && isRunningRef.current) {
-        rafRef.current = requestAnimationFrame(frame);
-      } else if (ms <= 0) {
-        setIsRunning(false);
-        setMsLeft(0);
-        forceRerender(v => v + 1);
-        handleTimerComplete();
-      }
-    }
-    rafRef.current = requestAnimationFrame(frame);
-    return () => {
-      stopped = true;
-      if (rafRef.current) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-  }, [isRunning, handleTimerComplete]);
-
-  // Background timer for when page is hidden
-  useEffect(() => {
-    let intervalId: NodeJS.Timeout | null = null;
-
-    function updateTimer() {
-      if (!isRunningRef.current) {
-        if (intervalId) {
-          clearInterval(intervalId);
-          intervalId = null;
-        }
-        return;
-      }
-
-      let ms = 0;
-      if (startTimeRef.current != null && durationRef.current != null) {
-        ms = Math.max(
-          0,
-          durationRef.current - (Date.now() - startTimeRef.current)
-        );
-      }
-
-      msLeftRef.current = ms;
-      setMsLeft(ms);
-
-      // Always update title when running in background
-      updateTitle(
-        modeRef.current,
-        isRunningRef.current,
-        hasStartedRef.current,
-        ms
-      );
-
-      // Check if timer completed
-      if (ms <= 0) {
-        setIsRunning(false);
-        msLeftRef.current = 0;
-        isRunningRef.current = false;
-        setMsLeft(0);
-        handleTimerComplete();
-      }
-    }
-
-    function handleVisibilityChange() {
-      if (document.visibilityState === 'hidden') {
-        // Start background updates when page is hidden
-        if (isRunningRef.current && !intervalId) {
-          updateTimer();
-          intervalId = setInterval(updateTimer, 1000);
-        } else {
-          // Even if not running, update title once when going to background
-          updateTitle(
-            modeRef.current,
-            isRunningRef.current,
-            hasStartedRef.current,
-            msLeftRef.current
-          );
-        }
-      } else {
-        // Stop background updates when page is visible
-        if (intervalId) {
-          clearInterval(intervalId);
-          intervalId = null;
-        }
-        // Immediate update when page becomes visible
-        updateTitle(mode, isRunning, hasStarted, msLeft);
-      }
-    }
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    // Start interval if page is already hidden and timer is running
-    if (
-      document.visibilityState === 'hidden' &&
-      isRunningRef.current &&
-      !intervalId
-    ) {
-      intervalId = setInterval(updateTimer, 1000);
-    }
-
-    return () => {
-      if (intervalId) clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [mode, isRunning, hasStarted, msLeft, handleTimerComplete, updateTitle]);
+  };
 
   // Keyboard shortcuts
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.repeat) return;
       const active = document.activeElement;
       const isInput =
         active &&
@@ -424,7 +155,7 @@ export default function Timer() {
           active.tagName === 'TEXTAREA' ||
           (active as HTMLElement).isContentEditable);
       if (!showSettings && !isInput) {
-        if (isPlayPauseKey(e)) {
+        if (active?.tagName !== 'BUTTON' && isPlayPauseKey(e)) {
           e.preventDefault();
           toggleTimer();
         }
@@ -456,6 +187,7 @@ export default function Timer() {
       }
       if (e.code === 'Escape' || e.key === 'Escape') {
         if (showSettings) {
+          if (active instanceof HTMLInputElement) active.blur();
           setShowSettings(false);
           playSound('menu');
         } else {
@@ -468,90 +200,20 @@ export default function Timer() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showSettings, isRunning, mode, playSound, toggleTimer, handleModeChange]);
 
-  // Immediate title update when state changes (for focused tab)
+  const displaySeconds = Math.ceil(msLeft / 1000);
   useEffect(() => {
-    if (document.visibilityState === 'visible') {
-      updateTitle(mode, isRunning, hasStarted, msLeft);
-    }
-  }, [mode, isRunning, hasStarted, msLeft, updateTitle]);
+    const label = { focus: 'Focus', break: 'Break', rest: 'Rest' }[mode];
+    const minutes = String(Math.floor(displaySeconds / 60)).padStart(2, '0');
+    const seconds = String(displaySeconds % 60).padStart(2, '0');
+    document.title = isRunning
+      ? `${label} - ${minutes}:${seconds}`
+      : hasStarted
+        ? `${label} - Paused`
+        : `Pomodori - ${label}`;
+  }, [displaySeconds, mode, isRunning, hasStarted]);
 
-  // ===== EARLY RETURN AFTER ALL HOOKS =====
-  if (!settingsLoaded) {
-    return null;
-  }
-
-  // ===== DERIVED VALUES AND PURE CALCULATION HELPERS =====
-  const transitionDirection = getTransitionDirectionHelper(prevMode, mode);
-  const progress = calcProgress(msLeft, getDurationMs());
-  const displaySeconds = calcDisplaySeconds(msLeft);
-
-  function getDurationByMode(newMode: string) {
-    switch (newMode) {
-      case 'focus':
-        return settings.focusDuration * 1000;
-      case 'break':
-        return settings.breakDuration * 1000;
-      case 'rest':
-        return settings.restDuration * 1000;
-      default:
-        return settings.focusDuration * 1000;
-    }
-  }
-
-  function getNewModeDuration(newMode: string) {
-    switch (newMode) {
-      case 'focus':
-        return settings.focusDuration * 1000;
-      case 'break':
-        return settings.breakDuration * 1000;
-      case 'rest':
-        return settings.restDuration * 1000;
-      default:
-        return settings.focusDuration * 1000;
-    }
-  }
-
-  // ===== PURE CALCULATION HELPERS =====
-  function calcProgress(msLeft: number, durationMs: number) {
-    if (durationMs <= 0) return 0;
-    if (msLeft <= 0) return 100;
-    return Math.min(100, Math.max(0, (1 - msLeft / durationMs) * 100));
-  }
-
-  function calcDisplaySeconds(msLeft: number) {
-    return msLeft <= 0 ? 0 : Math.ceil(msLeft / 1000);
-  }
-
-  function getModeDurationKey() {
-    let durationKey: keyof PomodoroSettings;
-    switch (mode) {
-      case 'focus':
-        durationKey = 'focusDuration';
-        break;
-      case 'break':
-        durationKey = 'breakDuration';
-        break;
-      case 'rest':
-        durationKey = 'restDuration';
-        break;
-      default:
-        durationKey = 'focusDuration';
-        break;
-    }
-    return durationKey;
-  }
-
-  function timerDurationChange(prevDuration: number, newDuration: number) {
-    if (prevDuration !== newDuration) {
-      if (isRunning) {
-        setIsRunning(false);
-        setHasStarted(false);
-      }
-      setPausedTimeLeft(newDuration * 1000);
-      setMsLeft(newDuration * 1000);
-      targetEndTimeRef.current = null;
-    }
-  }
+  const transitionDirection = getTransitionDirectionHelper(previousMode, mode);
+  const progress = Math.min(100, Math.max(0, (1 - msLeft / duration) * 100));
 
   // ===== JSX RETURN (UI LAYOUT) =====
   return (
@@ -587,7 +249,7 @@ export default function Timer() {
                   </h1>
                 </div>
                 <button
-                  onPointerDown={() => {
+                  onClick={() => {
                     setShowSettings(true);
                     playSound('menu');
                   }}
@@ -627,7 +289,7 @@ export default function Timer() {
                     mode={mode}
                     isRunning={isRunning}
                     hasStarted={!!hasStarted}
-                    className='h-80 w-80 drop-shadow-xl sm:h-96 sm:w-96'
+                    className='h-[min(20rem,78vw)] w-[min(20rem,78vw)] drop-shadow-xl sm:h-96 sm:w-96'
                   />
                 </div>
               </div>
@@ -645,7 +307,7 @@ export default function Timer() {
 
               <div className='flex gap-4'>
                 <button
-                  onPointerDown={toggleTimer}
+                  onClick={toggleTimer}
                   className='safari-blur-fix-2xl flex flex-1 items-center justify-center gap-2 rounded-3xl border border-white/40 bg-white/20 px-0 py-4 text-base font-bold text-white shadow-[0_8px_40px_0_rgba(31,38,135,0.18)] backdrop-blur-2xl transition-all duration-300 ease-out hover:scale-[1.02] hover:bg-white/30 active:scale-[0.98]'
                 >
                   {isRunning ? (
@@ -662,7 +324,7 @@ export default function Timer() {
                 </button>
 
                 <button
-                  onPointerDown={resetTimer}
+                  onClick={handleReset}
                   disabled={isRunning}
                   className={`safari-blur-fix-2xl flex items-center justify-center gap-2 rounded-3xl border border-white/40 bg-white/20 px-6 py-4 text-base font-semibold text-white shadow-[0_8px_40px_0_rgba(31,38,135,0.18)] backdrop-blur-2xl transition-all duration-300 ease-out ${
                     isRunning
@@ -677,19 +339,19 @@ export default function Timer() {
             </div>
           </div>
 
-          <SettingsPanel
-            settings={settings}
-            onSettingsChange={(newSettings: PomodoroSettings) => {
-              const durationKey: keyof PomodoroSettings = getModeDurationKey();
-              timerDurationChange(
-                settings[durationKey],
-                newSettings[durationKey]
-              );
-              setSettings(newSettings);
-            }}
-            onClose={() => setShowSettings(false)}
-            isVisible={showSettings}
-          />
+          {showSettings && (
+            <SettingsPanel
+              settings={settings}
+              onSettingsChange={(newSettings: PomodoroSettings) => {
+                setTimer(current =>
+                  applySettings(current, settings, newSettings)
+                );
+                setSettings(newSettings);
+              }}
+              onClose={() => setShowSettings(false)}
+              isVisible={showSettings}
+            />
+          )}
         </div>
       </div>
     </ErrorBoundary>

@@ -3,7 +3,7 @@
 import { type TimerMode } from '@/app/page';
 import { type ModeSelectorProps } from './types';
 import { motion } from 'framer-motion';
-import { useState, useCallback } from 'react';
+import { useCallback } from 'react';
 import { usePlaySound } from '@/lib/useSounds';
 
 export function ModeSelector({
@@ -11,7 +11,6 @@ export function ModeSelector({
   onModeChange,
   isRunning,
 }: ModeSelectorProps) {
-  const [pressedButton, setPressedButton] = useState<string | null>(null);
   const playSound = usePlaySound();
 
   // Mode-specific active colors
@@ -48,11 +47,10 @@ export function ModeSelector({
     },
   ];
 
-  const handlePointerDown = useCallback(
+  const handleClick = useCallback(
     (id: string) => {
       if (!isRunning && currentMode !== id) {
         playSound('select');
-        setPressedButton(id);
         onModeChange(id as TimerMode);
       } else if (isRunning) {
         playSound('deny');
@@ -61,36 +59,26 @@ export function ModeSelector({
     [currentMode, onModeChange, isRunning, playSound]
   );
 
-  const handlePointerUp = useCallback(() => {
-    setPressedButton(null);
-  }, []);
-
   return (
     <div className='flex w-full gap-3 p-3'>
       {modes.map(item => {
         const isActive = currentMode === item.id;
-        const isPressed = pressedButton === item.id;
 
         return (
           <motion.button
             key={`${item.id}-${currentMode}`}
-            onPointerDown={() => handlePointerDown(item.id)}
-            onPointerUp={handlePointerUp}
-            onPointerLeave={handlePointerUp}
+            onClick={() => handleClick(item.id)}
+            aria-pressed={isActive}
             // Don't disable the button - we want to handle clicks manually
             className={`mode-selector-button relative min-w-0 flex-1 overflow-hidden rounded-2xl border px-3 py-3 text-sm font-semibold backdrop-blur-xl ${
-              isPressed
+              isActive
                 ? activeColors[item.id]
-                : isActive
-                  ? activeColors[item.id]
-                  : `${inactiveColors[item.id]} ${!isRunning ? item.hoverColor : ''}`
+                : `${inactiveColors[item.id]} ${!isRunning ? item.hoverColor : ''}`
             } ${isRunning ? 'cursor-not-allowed opacity-60' : 'cursor-pointer opacity-100'} `}
             animate={{
-              scale: isPressed || isActive ? 0.9 : 1.0,
+              scale: isActive ? 0.9 : 1.0,
             }}
-            whileHover={
-              !isRunning && !isActive && !isPressed ? { scale: 0.95 } : {}
-            }
+            whileHover={!isRunning && !isActive ? { scale: 0.95 } : {}}
             transition={{
               type: 'spring',
               stiffness: 400,

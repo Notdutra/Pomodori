@@ -60,7 +60,7 @@ export function SettingsPanel({
   const autoStartPomodori = settings.autoStartPomodori ?? false;
 
   // Add handleOverlayClick function as before, but only for the outer div
-  const handleOverlayClick = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleOverlayClick = (e: React.MouseEvent<HTMLDivElement>) => {
     // Only close if the click originated directly on the overlay, not its children
     if (e.target === e.currentTarget) {
       onClose();
@@ -73,11 +73,11 @@ export function SettingsPanel({
       className={`fixed inset-0 z-50 flex items-center justify-center p-4 md:p-8 ${
         isVisible ? 'pointer-events-auto' : 'pointer-events-none'
       }`}
-      onPointerDown={handleOverlayClick}
+      onClick={handleOverlayClick}
     >
       {/* Overlay with fade animation */}
       <div
-        className={`absolute inset-0 backdrop-blur-sm transition-all duration-300 ${
+        className={`pointer-events-none absolute inset-0 backdrop-blur-sm transition-all duration-300 ${
           isVisible
             ? 'translate-y-0 scale-100 opacity-100'
             : 'translate-y-4 scale-95 opacity-0'
@@ -95,7 +95,7 @@ export function SettingsPanel({
           style={{ willChange: 'opacity, transform' }}
         />
         <div
-          className={`relative z-10 w-full overflow-hidden rounded-3xl border border-white/20 bg-white/5 shadow-2xl backdrop-blur-3xl transition-all duration-300 ${
+          className={`relative z-10 max-h-[calc(100dvh-2rem)] w-full overflow-y-auto rounded-3xl border border-white/20 bg-white/5 shadow-2xl backdrop-blur-3xl transition-all duration-300 ${
             isVisible
               ? 'translate-y-0 scale-100 opacity-100'
               : 'translate-y-4 scale-95 opacity-0'
@@ -107,7 +107,8 @@ export function SettingsPanel({
           <div className='flex items-center justify-between p-6 pb-4'>
             <h2 className='text-2xl font-bold text-white'>Settings</h2>
             <button
-              onPointerDown={() => {
+              aria-label='Close settings'
+              onClick={() => {
                 onClose();
                 playSound('close');
               }}
@@ -501,10 +502,6 @@ export function SettingsPanel({
                           onChange={e => {
                             const val = e.target.value.replace(/[^0-9]/g, '');
                             setRestIntervalInput(val);
-                            let num = parseInt(val);
-                            if (isNaN(num) || num < 2) num = 2;
-                            if (num > 10) num = 10;
-                            updateSetting('restInterval', num);
                           }}
                           onBlur={() => {
                             let num = parseInt(restIntervalInput);
@@ -560,7 +557,10 @@ export function SettingsPanel({
                   Auto Start Breaks
                 </span>
                 <button
-                  onPointerDown={() => {
+                  role='switch'
+                  aria-label='Auto Start Breaks'
+                  aria-checked={autoStartBreaks}
+                  onClick={() => {
                     const newVal = !autoStartBreaks;
                     updateSetting('autoStartBreaks', newVal);
                     playSound(newVal ? 'select' : 'deselect');
@@ -586,7 +586,10 @@ export function SettingsPanel({
                   Auto Start Pomodori
                 </span>
                 <button
-                  onPointerDown={() => {
+                  role='switch'
+                  aria-label='Auto Start Pomodori'
+                  aria-checked={autoStartPomodori}
+                  onClick={() => {
                     const newVal = !autoStartPomodori;
                     updateSetting('autoStartPomodori', newVal);
                     playSound(newVal ? 'select' : 'deselect');
@@ -613,7 +616,10 @@ export function SettingsPanel({
                   Sound Notifications
                 </span>
                 <button
-                  onPointerDown={() => {
+                  role='switch'
+                  aria-label='Sound Notifications'
+                  aria-checked={settings.soundEnabled}
+                  onClick={() => {
                     const newSoundEnabled = !settings.soundEnabled;
                     updateSetting('soundEnabled', newSoundEnabled);
                     // Play different sounds for turning ON vs OFF
@@ -690,7 +696,7 @@ export function SettingsPanel({
                                 playSound('select');
                                 setAlarmDropdownOpen(false);
                               } else {
-                                playSound(option.value as any);
+                                playSound(option.value);
                                 updateSetting('alarmSound', option.value);
                                 setAlarmDropdownOpen(true);
                               }
@@ -703,7 +709,7 @@ export function SettingsPanel({
                                   playSound('select');
                                   setAlarmDropdownOpen(false);
                                 } else {
-                                  playSound(option.value as any);
+                                  playSound(option.value);
                                   updateSetting('alarmSound', option.value);
                                   setAlarmDropdownOpen(true);
                                 }

@@ -5,6 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@10.12.4",
   "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
